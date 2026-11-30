@@ -7,6 +7,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <thread>
+
 #include <android/frameworks/sensorservice/1.0/IEventQueue.h>
 #include <android/frameworks/sensorservice/1.0/IEventQueueCallback.h>
 #include <android/frameworks/sensorservice/1.0/ISensorManager.h>
@@ -44,6 +46,22 @@ private:
     QCamera3Vidhance *mOwner;
 };
 
+vidhance_angular_velocity_measurements_t *gyroCallback(vidhance_date_time_t from,
+        vidhance_time_span_t span, void *user)
+{
+    return static_cast<QCamera3Vidhance *>(user)->getMeasurements(from, span);
+}
+
+void resultCallback(vidhance_result_t *result)
+{
+    QCamera3Vidhance::getInstance()->onResult(result);
+}
+
+}
+
+int32_t QCamera3Vidhance::latencyFor(int32_t width, int32_t height)
+{
+    return (width >= 3840 && height >= 2160) ? 7 : 30;
 }
 
 QCamera3Vidhance *QCamera3Vidhance::getInstance()
@@ -53,7 +71,9 @@ QCamera3Vidhance *QCamera3Vidhance::getInstance()
 }
 
 QCamera3Vidhance::QCamera3Vidhance()
-    : mLib(nullptr), mLoaded(false), mGyroHandle(-1)
+    : mLib(nullptr), mLoaded(false), mSettings(nullptr), mContext(nullptr),
+      mGyroSensor(nullptr), mWidth(0), mHeight(0), mFrameLen(0), mFlushing(false),
+      mGyroHandle(-1)
 {
 }
 
@@ -194,6 +214,85 @@ vidhance_angular_velocity_measurements_t *QCamera3Vidhance::getMeasurements(
         vidhance_angular_velocity_measurements_add(list, m);
     }
     return list;
+}
+
+bool QCamera3Vidhance::start(int32_t width, int32_t height, uint32_t frameLen)
+{
+    std::lock_guard<std::recursive_mutex> ctxLock(mCtxLock);
+    if (mContext != nullptr) {
+        if (width == mWidth && height == mHeight && frameLen == mFrameLen) {
+            return true;
+        }
+        stop();
+    }
+    if (!load()) {
+        return false;
+    }
+    if (!startGyro()) {
+        stopGyro();
+        return false;
+    }
+    int32_t latency = latencyFor(width, height);
+    mSettings = vidhance_settings_new();
+    vidhance_settings_set_device_name(mSettings, "Gm9pro");
+    vidhance_settings_set_sensor_logger_enabled(mSettings, false);
+    vidhance_settings_set_render_mode(mSettings, VIDHANCE_RENDER_MODE_ON);
+    vidhance_settings_set_stabilizer_mode(mSettings, VIDHANCE_STABILIZER_MODE_ON);
+    vidhance_settings_set_stabilizer_latency(mSettings, latency);
+    vidhance_settings_set_stabilizer_reduction(mSettings, 0.0f);
+    vidhance_settings_set_stabilizer_crop_factor(mSettings, 0.8f);
+    mGyroSensor = vidhance_gyro_sensor_new(gyroCallback,
+            vidhance_time_span_from_nanoseconds((int64_t)kGyroPeriodUs * 1000), this);
+    vidhance_settings_register_motion_sensor(mSettings, mGyroSensor);
+    mContext = vidhance_context_new(mSettings);
+    if (mContext == nullptr) {
+        ALOGE("vidhance_context_new failed");
+        stopGyro();
+        return false;
+    }
+    vidhance_context_register_callback(mContext, resultCallback);
+    vidhance_context_start(mContext);
+    mWidth = width;
+    mHeight = height;
+    mFrameLen = frameLen;
+    ALOGI("started %dx%d latency %d", width, height, latency);
+    return true;
+}
+
+void QCamera3Vidhance::flush()
+{
+    if (mFlushing.exchange(true)) {
+        return;
+    }
+    std::thread([this]() {
+        std::lock_guard<std::recursive_mutex> lock(mCtxLock);
+        if (mContext != nullptr) {
+            vidhance_context_flush(mContext);
+        }
+        mFlushing = false;
+    }).detach();
+}
+
+void QCamera3Vidhance::stop()
+{
+    std::lock_guard<std::recursive_mutex> ctxLock(mCtxLock);
+    if (mContext != nullptr) {
+        vidhance_context_flush(mContext);
+        vidhance_context_stop(mContext);
+        vidhance_context_free(mContext);
+        mContext = nullptr;
+        ALOGI("stopped");
+    }
+    mSettings = nullptr;
+    mGyroSensor = nullptr;
+    mWidth = mHeight = 0;
+    mFrameLen = 0;
+    stopGyro();
+}
+
+void QCamera3Vidhance::onResult(vidhance_result_t *result)
+{
+    vidhance_result_free(result);
 }
 
 }

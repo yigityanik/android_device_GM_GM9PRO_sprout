@@ -26,10 +26,16 @@ namespace qcamera {
 class QCamera3Vidhance {
 public:
     static QCamera3Vidhance *getInstance();
+    static int32_t latencyFor(int32_t width, int32_t height);
+
+    bool start(int32_t width, int32_t height, uint32_t frameLen);
+    void stop();
+    void flush();
 
     void onGyro(int64_t timestampNs, float x, float y, float z);
     vidhance_angular_velocity_measurements_t *getMeasurements(vidhance_date_time_t from,
             vidhance_time_span_t span);
+    void onResult(vidhance_result_t *result);
 
 private:
     QCamera3Vidhance();
@@ -44,6 +50,15 @@ private:
 
     void *mLib;
     bool mLoaded;
+    vidhance_settings_t *mSettings;
+    vidhance_context_t *mContext;
+    vidhance_motion_sensor_t *mGyroSensor;
+    int32_t mWidth;
+    int32_t mHeight;
+    uint32_t mFrameLen;
+
+    std::recursive_mutex mCtxLock;
+    std::atomic<bool> mFlushing;
 
     std::mutex mGyroLock;
     std::deque<GyroSample> mGyro;
