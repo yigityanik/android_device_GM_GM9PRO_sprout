@@ -1503,6 +1503,87 @@ void QCamera3ProcessingChannel::setVidhanceInput(const cam_dimension_t &dim)
     mVidhanceDim = dim;
 }
 
+int32_t QCamera3ProcessingChannel::queueVidhanceInput(uint32_t index, uint32_t frameNumber)
+{
+    int32_t rc = mMemory.markFrameNumber(index, frameNumber);
+    if (NO_ERROR == rc) {
+        rc = mStreams[0]->bufDone(index);
+    }
+    if (NO_ERROR != rc) {
+        LOGE("Failed to queue Vidhance input buffer %d", rc);
+        mMemory.markFrameNumber(index, -1);
+        Mutex::Autolock lock(mVidhanceBufLock);
+        mFreeVidhanceBufs.push_back(index);
+    }
+    return rc;
+}
+
+void QCamera3ProcessingChannel::returnVidhanceInput(uint32_t index)
+{
+    mMemory.markFrameNumber(index, -1);
+    uint32_t frameNumber;
+    {
+        Mutex::Autolock lock(mVidhanceBufLock);
+        if (mStarvedVidhanceFrames.empty()) {
+            mFreeVidhanceBufs.push_back(index);
+            return;
+        }
+        frameNumber = *mStarvedVidhanceFrames.begin();
+        mStarvedVidhanceFrames.erase(mStarvedVidhanceFrames.begin());
+    }
+    queueVidhanceInput(index, frameNumber);
+}
+
+int32_t QCamera3ProcessingChannel::requestVidhanceInput(buffer_handle_t *buffer,
+        uint32_t frameNumber, int &indexUsed)
+{
+    int32_t rc = registerBuffer(buffer, mIsType);
+    if (NO_ERROR != rc) {
+        LOGE("On-the-fly buffer registration failed %d", rc);
+        return rc;
+    }
+    if (!m_bIsActive) {
+        rc = start();
+        if (NO_ERROR != rc) {
+            return rc;
+        }
+    }
+    int index = mMemory.getMatchBufIndex((void *)buffer);
+    if (index < 0) {
+        LOGE("Could not find object among registered buffers");
+        return DEAD_OBJECT;
+    }
+    rc = mMemory.markFrameNumber((uint32_t)index, frameNumber);
+    if (NO_ERROR != rc) {
+        return rc;
+    }
+    indexUsed = index;
+    {
+        Mutex::Autolock lock(mVidhanceBufLock);
+        mStarvedVidhanceFrames.push_back(frameNumber);
+    }
+    while (true) {
+        uint32_t inputIndex;
+        uint32_t starved;
+        {
+            Mutex::Autolock lock(mVidhanceBufLock);
+            if (mFreeVidhanceBufs.empty() || mStarvedVidhanceFrames.empty()) {
+                break;
+            }
+            inputIndex = *mFreeVidhanceBufs.begin();
+            mFreeVidhanceBufs.erase(mFreeVidhanceBufs.begin());
+            starved = *mStarvedVidhanceFrames.begin();
+            mStarvedVidhanceFrames.erase(mStarvedVidhanceFrames.begin());
+        }
+        if (NO_ERROR != queueVidhanceInput(inputIndex, starved)) {
+            Mutex::Autolock lock(mVidhanceBufLock);
+            mStarvedVidhanceFrames.push_front(starved);
+            break;
+        }
+    }
+    return NO_ERROR;
+}
+
 /*===========================================================================
  * FUNCTION   : getStreamBufs
  *
@@ -1550,6 +1631,7 @@ void QCamera3ProcessingChannel::putStreamBufs()
         mMemory.deallocate();
         Mutex::Autolock lock(mVidhanceBufLock);
         mFreeVidhanceBufs.clear();
+        mStarvedVidhanceFrames.clear();
     }
 
     /* Reclaim all the offline metabuffers and push them to free list */
@@ -2359,6 +2441,10 @@ int32_t QCamera3RegularChannel::request(buffer_handle_t *buffer, uint32_t frameN
     if (NULL == buffer) {
         LOGE("Invalid buffer in channel request");
         return BAD_VALUE;
+    }
+
+    if (mVidhanceInput) {
+        return requestVidhanceInput(buffer, frameNumber, indexUsed);
     }
 
     bool bIsMaster = true;

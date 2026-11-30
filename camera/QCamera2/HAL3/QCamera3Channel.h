@@ -222,6 +222,8 @@ public:
     void finishVidhanceFrame(mm_camera_super_buf_t *super_frame, bool ok);
     void setVidhanceInput(const cam_dimension_t &dim);
     bool isVidhanceInput() const { return mVidhanceInput; }
+    int32_t requestVidhanceInput(buffer_handle_t *buffer, uint32_t frameNumber,
+            int &indexUsed);
     virtual QCamera3StreamMem *getStreamBufs(uint32_t len);
     virtual void putStreamBufs();
     virtual int32_t registerBuffer(buffer_handle_t *buffer, cam_is_type_t isType);
@@ -296,9 +298,12 @@ protected:
     android::List<mm_camera_super_buf_t *> mOutOfSequenceBuffers;
     android::List<uint32_t> mReprocDropBufferList;
 
+    void returnVidhanceInput(uint32_t index);
+    int32_t queueVidhanceInput(uint32_t index, uint32_t frameNumber);
     bool mVidhanceInput;
     cam_dimension_t mVidhanceDim;
     android::List<uint32_t> mFreeVidhanceBufs;
+    android::List<uint32_t> mStarvedVidhanceFrames;
     Mutex mVidhanceBufLock;
 
 private:
