@@ -2715,7 +2715,7 @@ int QCamera3HardwareInterface::configureStreamsPerfLocked(
                             if (m_bEis3PropertyEnabled /* hint for EIS 3 needed here */)
                                 bufferCount = MAX_VIDEO_BUFFERS;
                             else
-                                bufferCount = MAX_INFLIGHT_60FPS_REQUESTS + 2;
+                                bufferCount = MAX_INFLIGHT_60FPS_REQUESTS + 2 + 38;
                         }
                         channel = new QCamera3RegularChannel(mCameraHandle->camera_handle,
                                 mChannelHandle, mCameraHandle->ops, captureResultCb,
