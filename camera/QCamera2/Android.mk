@@ -34,7 +34,8 @@ LOCAL_SRC_FILES += \
         HAL3/QCamera3VendorTags.cpp \
         HAL3/QCamera3PostProc.cpp \
         HAL3/QCamera3CropRegionMapper.cpp \
-        HAL3/QCamera3StreamMem.cpp
+        HAL3/QCamera3StreamMem.cpp \
+        HAL3/QCamera3Vidhance.cpp
 
 LOCAL_CFLAGS := -Wall -Wextra -Werror
 LOCAL_CFLAGS += -DFDLEAK_FLAG

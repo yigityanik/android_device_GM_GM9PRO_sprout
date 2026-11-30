@@ -1,0 +1,68 @@
+#ifndef __QCAMERA3_VIDHANCE_H__
+#define __QCAMERA3_VIDHANCE_H__
+
+#include <stdint.h>
+
+#include "vidhance.h"
+
+namespace qcamera {
+
+class QCamera3Vidhance {
+public:
+    static QCamera3Vidhance *getInstance();
+
+private:
+    QCamera3Vidhance();
+    bool load();
+
+    void *mLib;
+    bool mLoaded;
+
+#define VDH_FN(name) decltype(&::name) name
+    VDH_FN(vidhance_date_time_from_nanoseconds);
+    VDH_FN(vidhance_date_time_to_nanoseconds);
+    VDH_FN(vidhance_time_span_from_nanoseconds);
+    VDH_FN(vidhance_time_span_to_nanoseconds);
+    VDH_FN(vidhance_int_vector_2d_new);
+    VDH_FN(vidhance_float_vector_3d_new);
+    VDH_FN(vidhance_settings_new);
+    VDH_FN(vidhance_settings_set_device_name);
+    VDH_FN(vidhance_settings_set_sensor_logger_enabled);
+    VDH_FN(vidhance_settings_set_render_mode);
+    VDH_FN(vidhance_settings_set_stabilizer_mode);
+    VDH_FN(vidhance_settings_set_stabilizer_latency);
+    VDH_FN(vidhance_settings_set_stabilizer_reduction);
+    VDH_FN(vidhance_settings_set_stabilizer_crop_factor);
+    VDH_FN(vidhance_settings_register_motion_sensor);
+    VDH_FN(vidhance_gyro_sensor_new);
+    VDH_FN(vidhance_angular_velocity_measurements_new_v2);
+    VDH_FN(vidhance_angular_velocity_measurement_new);
+    VDH_FN(vidhance_angular_velocity_measurements_add);
+    VDH_FN(vidhance_context_new);
+    VDH_FN(vidhance_context_free);
+    VDH_FN(vidhance_context_start);
+    VDH_FN(vidhance_context_stop);
+    VDH_FN(vidhance_context_send);
+    VDH_FN(vidhance_context_flush);
+    VDH_FN(vidhance_context_register_callback);
+    VDH_FN(vidhance_input_set_render_target);
+    VDH_FN(vidhance_input_set_user_data);
+    VDH_FN(vidhance_result_get_user_data);
+    VDH_FN(vidhance_result_get_status);
+    VDH_FN(vidhance_graphic_buffer_register_callbacks);
+    VDH_FN(vidhance_graphic_buffer_new_v2);
+    VDH_FN(vidhance_graphic_buffer_yuv_420_semiplanar_new);
+    VDH_FN(vidhance_input_from_image);
+    VDH_FN(vidhance_input_set_timestamp);
+    VDH_FN(vidhance_input_set_rolling_shutter_time);
+    VDH_FN(vidhance_input_set_focal_length);
+    VDH_FN(vidhance_input_set_zoom);
+    VDH_FN(vidhance_input_set_master_resolution);
+    VDH_FN(vidhance_input_set_applied_crop_region);
+    VDH_FN(vidhance_result_free);
+#undef VDH_FN
+};
+
+}
+
+#endif
