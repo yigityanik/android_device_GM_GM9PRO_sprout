@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <thread>
@@ -13,8 +14,10 @@
 #include <android/frameworks/sensorservice/1.0/IEventQueueCallback.h>
 #include <android/frameworks/sensorservice/1.0/ISensorManager.h>
 #include <android/hardware/sensors/1.0/types.h>
+#include <hardware/gralloc.h>
 #include <log/log.h>
 
+using android::GraphicBuffer;
 using android::sp;
 using android::hardware::Return;
 using android::hardware::Void;
@@ -52,6 +55,71 @@ vidhance_angular_velocity_measurements_t *gyroCallback(vidhance_date_time_t from
     return static_cast<QCamera3Vidhance *>(user)->getMeasurements(from, span);
 }
 
+struct GraphicBufferRef {
+    sp<GraphicBuffer> buffer;
+};
+
+uint32_t grallocUsage(int32_t usage)
+{
+    uint32_t read = 0;
+    if (!(usage & 0x1)) {
+        if (usage & 0x2) {
+            read = GRALLOC_USAGE_SW_READ_RARELY;
+        } else if (usage & 0x4) {
+            read = GRALLOC_USAGE_SW_READ_OFTEN;
+        }
+    }
+    uint32_t write = 0;
+    if (!(usage & 0x10)) {
+        if (usage & 0x20) {
+            write = GRALLOC_USAGE_SW_WRITE_RARELY;
+        } else if (usage & 0x40) {
+            write = GRALLOC_USAGE_SW_WRITE_OFTEN;
+        }
+    }
+    return read | write | (usage & 0x300);
+}
+
+void gbAllocate(int32_t width, int32_t height, int32_t format, int32_t usage, void **user,
+        void **nativeBuffer, int32_t *stride)
+{
+    sp<GraphicBuffer> buffer = new GraphicBuffer(width, height, format, 1, grallocUsage(usage),
+            "QCamera3Vidhance");
+    *user = new GraphicBufferRef{buffer};
+    *nativeBuffer = buffer->getNativeBuffer();
+    *stride = (int32_t)buffer->getStride();
+}
+
+void gbCreate(int32_t width, int32_t height, int32_t format, int32_t usage, int32_t stride,
+        void *handle, bool, void **user, void **nativeBuffer)
+{
+    sp<GraphicBuffer> buffer = new GraphicBuffer((const native_handle_t *)handle,
+            GraphicBuffer::WRAP_HANDLE, width, height, format, 1, grallocUsage(usage), stride);
+    *user = new GraphicBufferRef{buffer};
+    *nativeBuffer = buffer->getNativeBuffer();
+}
+
+void gbFree(void *user, void *)
+{
+    delete static_cast<GraphicBufferRef *>(user);
+}
+
+int gbLock(void *user, int32_t usage, void **data)
+{
+    GraphicBuffer *buffer = static_cast<GraphicBufferRef *>(user)->buffer.get();
+    return buffer->lock(grallocUsage(usage), data);
+}
+
+void gbUnlock(void *user)
+{
+    static_cast<GraphicBufferRef *>(user)->buffer->unlock();
+}
+
+void debugCallback(const char *message)
+{
+    ALOGD("VidhanceDebug: %s", message != nullptr ? message : "");
+}
+
 void resultCallback(vidhance_result_t *result)
 {
     QCamera3Vidhance::getInstance()->onResult(result);
@@ -81,6 +149,14 @@ bool QCamera3Vidhance::load()
 {
     if (mLoaded) {
         return true;
+    }
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur < limit.rlim_max) {
+        rlim_t wanted = limit.rlim_max;
+        limit.rlim_cur = wanted;
+        if (setrlimit(RLIMIT_NOFILE, &limit) != 0) {
+            ALOGW("failed to raise fd limit to %lu", (unsigned long)wanted);
+        }
     }
     mLib = dlopen("libvidhance.so", RTLD_NOW);
     if (mLib == nullptr) {
@@ -132,6 +208,13 @@ bool QCamera3Vidhance::load()
     VDH_LOAD(vidhance_input_set_applied_crop_region);
     VDH_LOAD(vidhance_result_free);
 #undef VDH_LOAD
+    typedef void (*debug_register_fn_t)(void (*)(const char *));
+    debug_register_fn_t registerDebug =
+            (debug_register_fn_t)dlsym(mLib, "vidhance_debug_register_callback");
+    if (registerDebug != nullptr) {
+        registerDebug(debugCallback);
+    }
+    vidhance_graphic_buffer_register_callbacks(gbAllocate, gbCreate, gbFree, gbLock, gbUnlock);
     mLoaded = true;
     return true;
 }

@@ -6,6 +6,8 @@
 #include <atomic>
 #include <mutex>
 
+#include <cutils/native_handle.h>
+#include <ui/GraphicBuffer.h>
 #include <utils/StrongPointer.h>
 
 #include "vidhance.h"
