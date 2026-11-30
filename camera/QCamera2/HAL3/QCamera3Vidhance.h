@@ -6,6 +6,8 @@
 #include <atomic>
 #include <mutex>
 
+#include <vector>
+
 #include <cutils/native_handle.h>
 #include <ui/GraphicBuffer.h>
 #include <utils/StrongPointer.h>
@@ -25,14 +27,28 @@ struct IEventQueueCallback;
 
 namespace qcamera {
 
+typedef void (*vidhance_done_cb_t)(void *owner, void *cookie, bool ok);
+
+struct VidhanceFrame {
+    uint8_t *y;
+    uint8_t *uv;
+    int32_t width;
+    int32_t height;
+    int32_t stride;
+    const native_handle_t *handle;
+};
+
 class QCamera3Vidhance {
 public:
     static QCamera3Vidhance *getInstance();
     static int32_t latencyFor(int32_t width, int32_t height);
+    static void copyCenter(const VidhanceFrame &src, const VidhanceFrame &dst);
 
     bool start(int32_t width, int32_t height, uint32_t frameLen);
     void stop();
     void flush();
+    bool submit(const VidhanceFrame &src, const VidhanceFrame &dst, int64_t timestampNs,
+            vidhance_done_cb_t done, void *owner, void *cookie);
 
     void onGyro(int64_t timestampNs, float x, float y, float z);
     vidhance_angular_velocity_measurements_t *getMeasurements(vidhance_date_time_t from,
@@ -44,11 +60,31 @@ private:
     bool load();
     bool startGyro();
     void stopGyro();
+    void drain();
 
     struct GyroSample {
         int64_t ts;
         float x, y, z;
     };
+
+    struct Job {
+        vidhance_done_cb_t done;
+        void *owner;
+        void *cookie;
+        int slot;
+        VidhanceFrame dst;
+        android::sp<android::GraphicBuffer> target;
+    };
+
+    struct Slot {
+        android::sp<android::GraphicBuffer> buffer;
+        int32_t stride;
+        int32_t uvOffset;
+    };
+
+    vidhance_image_t *wrapImage(const android::sp<android::GraphicBuffer> &buffer,
+            int32_t width, int32_t height, int32_t stride, int32_t uvOffset);
+    void copySlot(int slot, const android::sp<android::GraphicBuffer> &target);
 
     void *mLib;
     bool mLoaded;
@@ -61,6 +97,10 @@ private:
 
     std::recursive_mutex mCtxLock;
     std::atomic<bool> mFlushing;
+    std::mutex mJobLock;
+    std::deque<Job *> mJobs;
+    std::vector<Slot> mPool;
+    std::deque<int> mFreeSlots;
 
     std::mutex mGyroLock;
     std::deque<GyroSample> mGyro;

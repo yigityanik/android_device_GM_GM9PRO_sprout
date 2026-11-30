@@ -8,6 +8,7 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <thread>
 
 #include <android/frameworks/sensorservice/1.0/IEventQueue.h>
@@ -16,6 +17,8 @@
 #include <android/hardware/sensors/1.0/types.h>
 #include <hardware/gralloc.h>
 #include <log/log.h>
+
+#include "gralloc_priv.h"
 
 using android::GraphicBuffer;
 using android::sp;
@@ -31,8 +34,15 @@ using android::hardware::sensors::V1_0::SensorType;
 
 namespace qcamera {
 
+static const int64_t kTimestampOffsetNs = -5418152;
+static const int64_t kRollingShutterNs = 42360192;
+static const float kFocalLength = 0.7823909f;
+static const float kPipelineCropFactor = 0.9524f;
 static const int32_t kGyroPeriodUs = 5000;
 static const int64_t kGyroHistoryNs = 2000000000LL;
+static const int32_t kPoolFormat = 0x7FA30C04;
+static const uint64_t kPoolUsage = GRALLOC_USAGE_SW_WRITE_OFTEN | GRALLOC_USAGE_SW_READ_OFTEN |
+        GRALLOC_USAGE_HW_TEXTURE;
 
 namespace {
 
@@ -130,6 +140,23 @@ void resultCallback(vidhance_result_t *result)
 int32_t QCamera3Vidhance::latencyFor(int32_t width, int32_t height)
 {
     return (width >= 3840 && height >= 2160) ? 7 : 30;
+}
+
+void QCamera3Vidhance::copyCenter(const VidhanceFrame &src, const VidhanceFrame &dst)
+{
+    if (src.y == dst.y) {
+        return;
+    }
+    int32_t w = std::min(src.width, dst.width);
+    int32_t h = std::min(src.height, dst.height) & ~1;
+    int32_t x = ((src.width - w) / 2) & ~1;
+    int32_t y = ((src.height - h) / 2) & ~1;
+    for (int32_t r = 0; r < h; r++) {
+        memcpy(dst.y + r * dst.stride, src.y + (y + r) * src.stride + x, w);
+    }
+    for (int32_t r = 0; r < h / 2; r++) {
+        memcpy(dst.uv + r * dst.stride, src.uv + (y / 2 + r) * src.stride + x, w);
+    }
 }
 
 QCamera3Vidhance *QCamera3Vidhance::getInstance()
@@ -324,6 +351,11 @@ bool QCamera3Vidhance::start(int32_t width, int32_t height, uint32_t frameLen)
     vidhance_settings_set_stabilizer_latency(mSettings, latency);
     vidhance_settings_set_stabilizer_reduction(mSettings, 0.0f);
     vidhance_settings_set_stabilizer_crop_factor(mSettings, 0.8f);
+    typedef void (*sync_fn_t)(vidhance_settings_t *, bool);
+    sync_fn_t setSync = (sync_fn_t)dlsym(mLib, "vidhance_settings_set_synchronize_result");
+    if (setSync != nullptr) {
+        setSync(mSettings, true);
+    }
     mGyroSensor = vidhance_gyro_sensor_new(gyroCallback,
             vidhance_time_span_from_nanoseconds((int64_t)kGyroPeriodUs * 1000), this);
     vidhance_settings_register_motion_sensor(mSettings, mGyroSensor);
@@ -334,16 +366,91 @@ bool QCamera3Vidhance::start(int32_t width, int32_t height, uint32_t frameLen)
         return false;
     }
     vidhance_context_register_callback(mContext, resultCallback);
+    {
+        std::lock_guard<std::mutex> lock(mJobLock);
+        int slots = latency + 6;
+        for (int i = 0; i < slots; i++) {
+            sp<GraphicBuffer> buffer = new GraphicBuffer(width, height, kPoolFormat, 1,
+                    kPoolUsage, "QCamera3Vidhance");
+            if (buffer == nullptr || buffer->initCheck() != android::NO_ERROR) {
+                break;
+            }
+            android_ycbcr ycbcr;
+            memset(&ycbcr, 0, sizeof(ycbcr));
+            if (buffer->lockYCbCr(GRALLOC_USAGE_SW_READ_OFTEN, &ycbcr) != android::NO_ERROR) {
+                break;
+            }
+            uint8_t *uv = (uint8_t *)std::min(ycbcr.cb, ycbcr.cr);
+            Slot slot = {buffer, (int32_t)ycbcr.ystride, (int32_t)(uv - (uint8_t *)ycbcr.y)};
+            buffer->unlock();
+            mPool.push_back(slot);
+            mFreeSlots.push_back(i);
+        }
+    }
     vidhance_context_start(mContext);
     mWidth = width;
     mHeight = height;
     mFrameLen = frameLen;
-    ALOGI("started %dx%d latency %d", width, height, latency);
+    ALOGI("started %dx%d latency %d slots %zu", width, height, latency, mPool.size());
     return true;
+}
+
+vidhance_image_t *QCamera3Vidhance::wrapImage(const sp<GraphicBuffer> &buffer, int32_t width,
+        int32_t height, int32_t stride, int32_t uvOffset)
+{
+    vidhance_graphic_buffer_t *gb = vidhance_graphic_buffer_new_v2(new GraphicBufferRef{buffer},
+            buffer->getNativeBuffer(), buffer->handle, (int32_t)buffer->getWidth(),
+            (int32_t)buffer->getHeight(), stride, (int32_t)buffer->getPixelFormat(), this,
+            buffer->handle);
+    return vidhance_graphic_buffer_yuv_420_semiplanar_new(gb, width, height, stride, uvOffset);
+}
+
+void QCamera3Vidhance::copySlot(int slot, const sp<GraphicBuffer> &target)
+{
+    if (target == nullptr) {
+        return;
+    }
+    const Slot &s = mPool[slot];
+    void *ptr = nullptr;
+    if (s.buffer->lock(GRALLOC_USAGE_SW_READ_OFTEN, &ptr) != android::NO_ERROR) {
+        return;
+    }
+    android_ycbcr ycbcr;
+    memset(&ycbcr, 0, sizeof(ycbcr));
+    if (target->lockYCbCr(GRALLOC_USAGE_SW_WRITE_OFTEN, &ycbcr) == android::NO_ERROR) {
+        VidhanceFrame src = {(uint8_t *)ptr, (uint8_t *)ptr + s.uvOffset, mWidth, mHeight,
+                s.stride, nullptr};
+        VidhanceFrame dst = {(uint8_t *)ycbcr.y, (uint8_t *)std::min(ycbcr.cb, ycbcr.cr),
+                (int32_t)target->getWidth(), (int32_t)target->getHeight(),
+                (int32_t)ycbcr.ystride, nullptr};
+        copyCenter(src, dst);
+        target->unlock();
+    }
+    s.buffer->unlock();
+}
+
+void QCamera3Vidhance::drain()
+{
+    std::deque<Job *> left;
+    {
+        std::lock_guard<std::mutex> lock(mJobLock);
+        left.swap(mJobs);
+    }
+    for (Job *job : left) {
+        copySlot(job->slot, job->target);
+        job->done(job->owner, job->cookie, false);
+        delete job;
+    }
 }
 
 void QCamera3Vidhance::flush()
 {
+    {
+        std::lock_guard<std::mutex> lock(mJobLock);
+        if (mJobs.empty()) {
+            return;
+        }
+    }
     if (mFlushing.exchange(true)) {
         return;
     }
@@ -362,9 +469,15 @@ void QCamera3Vidhance::stop()
     if (mContext != nullptr) {
         vidhance_context_flush(mContext);
         vidhance_context_stop(mContext);
+        drain();
         vidhance_context_free(mContext);
         mContext = nullptr;
         ALOGI("stopped");
+    }
+    {
+        std::lock_guard<std::mutex> lock(mJobLock);
+        mPool.clear();
+        mFreeSlots.clear();
     }
     mSettings = nullptr;
     mGyroSensor = nullptr;
@@ -373,9 +486,108 @@ void QCamera3Vidhance::stop()
     stopGyro();
 }
 
+bool QCamera3Vidhance::submit(const VidhanceFrame &src, const VidhanceFrame &dst,
+        int64_t timestampNs, vidhance_done_cb_t done, void *owner, void *cookie)
+{
+    std::lock_guard<std::recursive_mutex> ctxLock(mCtxLock);
+    if (mContext == nullptr) {
+        return false;
+    }
+    if (dst.handle == nullptr) {
+        return false;
+    }
+    Job *job = new Job{done, owner, cookie, -1, dst, nullptr};
+    {
+        std::lock_guard<std::mutex> lock(mJobLock);
+        if (mFreeSlots.empty()) {
+            delete job;
+            return false;
+        }
+        job->slot = mFreeSlots.front();
+        mFreeSlots.pop_front();
+    }
+    const Slot &slot = mPool[job->slot];
+    int32_t width = src.width;
+    int32_t height = src.height;
+    void *ptr = nullptr;
+    if (slot.buffer->lock(GRALLOC_USAGE_SW_WRITE_OFTEN, &ptr) != android::NO_ERROR) {
+        std::lock_guard<std::mutex> lock(mJobLock);
+        mFreeSlots.push_back(job->slot);
+        delete job;
+        return false;
+    }
+    uint8_t *y = (uint8_t *)ptr;
+    uint8_t *uv = y + slot.uvOffset;
+    for (int32_t r = 0; r < height; r++) {
+        memcpy(y + r * slot.stride, src.y + r * src.stride, width);
+    }
+    for (int32_t r = 0; r < height / 2; r++) {
+        memcpy(uv + r * slot.stride, src.uv + r * src.stride, width);
+    }
+    slot.buffer->unlock();
+
+    const private_handle_t *priv = (const private_handle_t *)dst.handle;
+    int32_t dstStride = priv->width;
+    job->target = new GraphicBuffer(dst.handle, GraphicBuffer::WRAP_HANDLE, dst.width,
+            dst.height, priv->format, 1, GRALLOC_USAGE_SW_WRITE_OFTEN, dstStride);
+    int32_t dstUvOffset = (dst.y != nullptr && dst.uv != nullptr) ?
+            (int32_t)(dst.uv - dst.y) : dstStride * priv->height;
+    vidhance_image_t *image = wrapImage(slot.buffer, width, height, slot.stride, slot.uvOffset);
+    vidhance_image_t *target = wrapImage(job->target, dst.width, dst.height, dstStride,
+            dstUvOffset);
+    {
+        std::lock_guard<std::mutex> lock(mJobLock);
+        mJobs.push_back(job);
+    }
+    int32_t cropW = (int32_t)(width * kPipelineCropFactor);
+    int32_t cropH = (int32_t)(height * kPipelineCropFactor);
+    vidhance_input_t *input = vidhance_input_from_image(image);
+    vidhance_input_set_timestamp(input,
+            vidhance_date_time_from_nanoseconds(timestampNs + kTimestampOffsetNs));
+    vidhance_input_set_rolling_shutter_time(input,
+            vidhance_time_span_from_nanoseconds(kRollingShutterNs));
+    vidhance_input_set_focal_length(input, kFocalLength);
+    vidhance_input_set_zoom(input, (float)width / (float)cropW);
+    vidhance_input_set_master_resolution(input, vidhance_int_vector_2d_new(width, height));
+    vidhance_input_set_applied_crop_region(input,
+            vidhance_int_vector_2d_new((width - cropW) / 2, (height - cropH) / 2),
+            vidhance_int_vector_2d_new(cropW, cropH));
+    vidhance_input_set_render_target(input, target);
+    vidhance_input_set_user_data(input, job);
+    vidhance_context_send(mContext, input);
+    return true;
+}
+
 void QCamera3Vidhance::onResult(vidhance_result_t *result)
 {
-    vidhance_result_free(result);
+    Job *job = static_cast<Job *>(vidhance_result_get_user_data(result));
+    if (job == nullptr) {
+        return;
+    }
+    int status = vidhance_result_get_status(result);
+    {
+        std::lock_guard<std::mutex> lock(mJobLock);
+        bool found = false;
+        for (auto it = mJobs.begin(); it != mJobs.end(); ++it) {
+            if (*it == job) {
+                mJobs.erase(it);
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return;
+        }
+    }
+    if (status != 0) {
+        copySlot(job->slot, job->target);
+    }
+    {
+        std::lock_guard<std::mutex> lock(mJobLock);
+        mFreeSlots.push_back(job->slot);
+    }
+    job->done(job->owner, job->cookie, true);
+    delete job;
 }
 
 }
