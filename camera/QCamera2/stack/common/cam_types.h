@@ -56,7 +56,7 @@
 #define ZOOM_MIN 4096        // min zoom value: 1x
 #define ZOOM_MAX 4096 * 8 // max zoom value: 8x
 #define MAX_SIZES_CNT 40
-#define MAX_EXP_BRACKETING_LENGTH 32
+#define MAX_EXP_BRACKETING_LENGTH 36
 #define MAX_ROI 10
 #define MAX_STREAM_NUM_IN_BUNDLE 8
 #define MAX_NUM_STREAMS          8
@@ -2168,6 +2168,12 @@ typedef enum {
     CAM_INTF_PARM_EZTUNE_CMD,
     CAM_INTF_PARM_VFE1_RESERVED_RDI,
     CAM_INTF_PARM_INT_EVT,
+    CAM_INTF_META_GM_RESERVED_0,
+    CAM_INTF_META_GM_RESERVED_1,
+    CAM_INTF_META_GM_RESERVED_2,
+    CAM_INTF_META_GM_RESERVED_3,
+    CAM_INTF_META_GM_RESERVED_4,
+    CAM_INTF_META_GM_RESERVED_5,
 
     /* specific to HAL3 */
     /* Whether the metadata maps to a valid frame number */

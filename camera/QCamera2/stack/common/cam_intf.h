@@ -937,6 +937,12 @@ typedef struct {
     INCLUDE(CAM_INTF_META_AUTOFOCUS_DATA,               cam_auto_focus_data_t,          1);
     INCLUDE(CAM_INTF_META_CDS_DATA,                     cam_cds_data_t,                 1);
     INCLUDE(CAM_INTF_PARM_UPDATE_DEBUG_LEVEL,           uint32_t,                       1);
+    INCLUDE(CAM_INTF_META_GM_RESERVED_0,                uint32_t,                       4);
+    INCLUDE(CAM_INTF_META_GM_RESERVED_1,                uint32_t,                       1);
+    INCLUDE(CAM_INTF_META_GM_RESERVED_2,                uint8_t,                        1);
+    INCLUDE(CAM_INTF_META_GM_RESERVED_3,                uint8_t,                        1);
+    INCLUDE(CAM_INTF_META_GM_RESERVED_4,                uint8_t,                        1);
+    INCLUDE(CAM_INTF_META_GM_RESERVED_5,                uint8_t,                        1);
 
     /* Specific to HAl1 */
     INCLUDE(CAM_INTF_META_CROP_DATA,                    cam_crop_data_t,                1);
