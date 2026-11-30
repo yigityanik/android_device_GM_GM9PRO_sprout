@@ -170,7 +170,7 @@ QCamera3Vidhance *QCamera3Vidhance::getInstance()
 QCamera3Vidhance::QCamera3Vidhance()
     : mLib(nullptr), mLoaded(false), mSettings(nullptr), mContext(nullptr),
       mGyroSensor(nullptr), mWidth(0), mHeight(0), mFrameLen(0), mFlushing(false),
-      mGyroHandle(-1)
+      mExposureNs(0), mSensitivity(0), mGyroHandle(-1)
 {
 }
 
@@ -232,6 +232,8 @@ bool QCamera3Vidhance::load()
     VDH_LOAD(vidhance_input_set_timestamp);
     VDH_LOAD(vidhance_input_set_rolling_shutter_time);
     VDH_LOAD(vidhance_input_set_focal_length);
+    VDH_LOAD(vidhance_input_set_exposure_time);
+    VDH_LOAD(vidhance_input_set_sensitivity);
     VDH_LOAD(vidhance_input_set_zoom);
     VDH_LOAD(vidhance_input_set_master_resolution);
     VDH_LOAD(vidhance_input_set_applied_crop_region);
@@ -570,6 +572,14 @@ bool QCamera3Vidhance::submit(const VidhanceFrame &src, const VidhanceFrame &dst
     vidhance_input_set_rolling_shutter_time(input,
             vidhance_time_span_from_nanoseconds(rollingNs));
     vidhance_input_set_focal_length(input, focal);
+    int64_t exposureNs = mExposureNs;
+    if (exposureNs > 0) {
+        vidhance_input_set_exposure_time(input, vidhance_time_span_from_nanoseconds(exposureNs));
+    }
+    int32_t sensitivity = mSensitivity;
+    if (sensitivity > 0) {
+        vidhance_input_set_sensitivity(input, sensitivity);
+    }
     vidhance_input_set_zoom(input, zoom);
     vidhance_input_set_master_resolution(input, vidhance_int_vector_2d_new(width, height));
     vidhance_input_set_applied_crop_region(input, vidhance_int_vector_2d_new(cropX, cropY),

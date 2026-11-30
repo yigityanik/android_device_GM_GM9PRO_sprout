@@ -54,6 +54,7 @@
 #include "android/QCamera3External.h"
 #include "util/QCameraFlash.h"
 #include "QCamera3HWI.h"
+#include "QCamera3Vidhance.h"
 #include "QCamera3VendorTags.h"
 #include "QCameraTrace.h"
 
@@ -7351,6 +7352,7 @@ QCamera3HardwareInterface::translateFromHalMetadata(
     IF_META_AVAILABLE(int64_t, sensorExpTime, CAM_INTF_META_SENSOR_EXPOSURE_TIME, metadata) {
         LOGD("sensorExpTime = %lld", *sensorExpTime);
         camMetadata.update(ANDROID_SENSOR_EXPOSURE_TIME , sensorExpTime, 1);
+        QCamera3Vidhance::getInstance()->setExposureTime(*sensorExpTime);
     }
 
     IF_META_AVAILABLE(int64_t, sensorFameDuration,
@@ -7369,6 +7371,7 @@ QCamera3HardwareInterface::translateFromHalMetadata(
     IF_META_AVAILABLE(int32_t, sensorSensitivity, CAM_INTF_META_SENSOR_SENSITIVITY, metadata) {
         LOGD("sensorSensitivity = %d", *sensorSensitivity);
         camMetadata.update(ANDROID_SENSOR_SENSITIVITY, sensorSensitivity, 1);
+        QCamera3Vidhance::getInstance()->setSensitivity(*sensorSensitivity);
 
         //calculate the noise profile based on sensitivity
         double noise_profile_S = computeNoiseModelEntryS(*sensorSensitivity);

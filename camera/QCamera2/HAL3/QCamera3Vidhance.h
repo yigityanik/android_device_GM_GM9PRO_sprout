@@ -50,6 +50,8 @@ public:
     bool submit(const VidhanceFrame &src, const VidhanceFrame &dst, int64_t timestampNs,
             vidhance_done_cb_t done, void *owner, void *cookie);
 
+    void setExposureTime(int64_t ns) { mExposureNs = ns; }
+    void setSensitivity(int32_t iso) { mSensitivity = iso; }
     void onGyro(int64_t timestampNs, float x, float y, float z);
     vidhance_angular_velocity_measurements_t *getMeasurements(vidhance_date_time_t from,
             vidhance_time_span_t span);
@@ -97,6 +99,8 @@ private:
 
     std::recursive_mutex mCtxLock;
     std::atomic<bool> mFlushing;
+    std::atomic<int64_t> mExposureNs;
+    std::atomic<int32_t> mSensitivity;
     std::mutex mJobLock;
     std::deque<Job *> mJobs;
     std::vector<Slot> mPool;
@@ -146,6 +150,8 @@ private:
     VDH_FN(vidhance_input_set_timestamp);
     VDH_FN(vidhance_input_set_rolling_shutter_time);
     VDH_FN(vidhance_input_set_focal_length);
+    VDH_FN(vidhance_input_set_exposure_time);
+    VDH_FN(vidhance_input_set_sensitivity);
     VDH_FN(vidhance_input_set_zoom);
     VDH_FN(vidhance_input_set_master_resolution);
     VDH_FN(vidhance_input_set_applied_crop_region);
