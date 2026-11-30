@@ -5263,6 +5263,30 @@ int QCamera3HardwareInterface::processCaptureRequest(
         mVidhanceEnabled = (fwkVideoStabMode == ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON);
         if (!mVidhanceEnabled) {
             QCamera3Vidhance::getInstance()->stop();
+        } else if (mBatchSize == 0) {
+            for (List<stream_info_t *>::iterator it = mStreamInfo.begin();
+                    it != mStreamInfo.end(); it++) {
+                camera3_stream_t *s = (*it)->stream;
+                QCamera3ProcessingChannel *ch = (*it)->channel;
+                if (ch == NULL || !(s->usage & GRALLOC_USAGE_HW_VIDEO_ENCODER) ||
+                        s->width > 1920 || s->height > 1080) {
+                    continue;
+                }
+                cam_dimension_t in;
+                in.width = ((int32_t)(s->width / 0.8f) + 3) & ~3;
+                in.height = ((int32_t)(s->height / 0.8f) + 3) & ~3;
+                for (uint32_t i = 0; i < mStreamConfigInfo.num_streams; i++) {
+                    if (mStreamConfigInfo.type[i] == CAM_STREAM_TYPE_VIDEO &&
+                            mStreamConfigInfo.stream_sizes[i].width == (int32_t)s->width &&
+                            mStreamConfigInfo.stream_sizes[i].height == (int32_t)s->height) {
+                        mStreamConfigInfo.stream_sizes[i] = in;
+                        ch->setVidhanceInput(in);
+                        LOGI("Vidhance input %dx%d for %dx%d", in.width, in.height,
+                                s->width, s->height);
+                        break;
+                    }
+                }
+            }
         }
 
         // If EIS setprop is enabled & if first capture setting has EIS enabled then only
