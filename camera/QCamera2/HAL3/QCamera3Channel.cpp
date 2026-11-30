@@ -62,6 +62,7 @@ using namespace android;
 
 namespace qcamera {
 #define IS_BUFFER_ERROR(x) (((x) & V4L2_BUF_FLAG_ERROR) == V4L2_BUF_FLAG_ERROR)
+#define MAX_VIDEO_HEAP_BUFFERS (12U)
 
 /*===========================================================================
  * FUNCTION   : QCamera3Channel
@@ -834,7 +835,8 @@ QCamera3ProcessingChannel::QCamera3ProcessingChannel(uint32_t cam_handle,
             mFrameCount(0),
             mLastFrameCount(0),
             mLastFpsTime(0),
-            mMemory(numBuffers),
+            mMemory((stream_type == CAM_STREAM_TYPE_VIDEO && numBuffers > MAX_VIDEO_HEAP_BUFFERS) ?
+                    MAX_VIDEO_HEAP_BUFFERS : numBuffers, stream_type != CAM_STREAM_TYPE_VIDEO),
             mNumBufs(CAM_MAX_NUM_BUFS_PER_STREAM),
             mStreamType(stream_type),
             mPostProcStarted(false),
@@ -844,9 +846,11 @@ QCamera3ProcessingChannel::QCamera3ProcessingChannel(uint32_t cam_handle,
             mOfflineMemory(0),
             mOfflineMetaMemory(numBuffers + (MAX_REPROCESS_PIPELINE_STAGES - 1),
                     false),
+            mVidhanceInput(false),
             mJpegMemory(numBuffers),
             mCamera3Stream(stream)
 {
+    memset(&mVidhanceDim, 0, sizeof(mVidhanceDim));
     char prop[PROPERTY_VALUE_MAX];
     property_get("persist.vendor.debug.sf.showfps", prop, "0");
     mDebugFPS = (uint8_t) atoi(prop);
@@ -1116,7 +1120,8 @@ int32_t QCamera3ProcessingChannel::timeoutFrame(uint32_t frameNumber)
 {
     int32_t bufIdx;
 
-    bufIdx = mMemory.getBufferIndex(frameNumber);
+    bufIdx = mVidhanceInput ? mMemory.getHeapBufferIndex(frameNumber) :
+            mMemory.getBufferIndex(frameNumber);
 
     if (bufIdx < 0) {
         LOGE("Buffer not found for frame:%d", frameNumber);
@@ -1492,6 +1497,12 @@ void QCamera3ProcessingChannel::finishVidhanceFrame(mm_camera_super_buf_t *super
     free(super_frame);
 }
 
+void QCamera3ProcessingChannel::setVidhanceInput(const cam_dimension_t &dim)
+{
+    mVidhanceInput = true;
+    mVidhanceDim = dim;
+}
+
 /*===========================================================================
  * FUNCTION   : getStreamBufs
  *
@@ -1504,9 +1515,22 @@ void QCamera3ProcessingChannel::finishVidhanceFrame(mm_camera_super_buf_t *super
  *              NO_ERROR  -- success
  *              none-zero failure code
  *==========================================================================*/
-QCamera3StreamMem* QCamera3ProcessingChannel::getStreamBufs(uint32_t /*len*/)
+QCamera3StreamMem* QCamera3ProcessingChannel::getStreamBufs(uint32_t len)
 {
     KPI_ATRACE_CAMSCOPE_CALL(CAMSCOPE_HAL3_GETSTREAMBUFS);
+    if (mVidhanceInput && !mMemory.valid(0)) {
+        if (mMemory.allocateAll(len) < 0) {
+            LOGE("Failed to allocate Vidhance input buffers");
+            return NULL;
+        }
+        Mutex::Autolock lock(mVidhanceBufLock);
+        mFreeVidhanceBufs.clear();
+        for (uint32_t i = 0; i < MAX_VIDEO_HEAP_BUFFERS; i++) {
+            if (mMemory.valid(i)) {
+                mFreeVidhanceBufs.push_back(i);
+            }
+        }
+    }
     return &mMemory;
 }
 
@@ -1522,6 +1546,11 @@ QCamera3StreamMem* QCamera3ProcessingChannel::getStreamBufs(uint32_t /*len*/)
 void QCamera3ProcessingChannel::putStreamBufs()
 {
     mMemory.unregisterBuffers();
+    if (mVidhanceInput) {
+        mMemory.deallocate();
+        Mutex::Autolock lock(mVidhanceBufLock);
+        mFreeVidhanceBufs.clear();
+    }
 
     /* Reclaim all the offline metabuffers and push them to free list */
     {
@@ -2193,6 +2222,9 @@ int32_t QCamera3RegularChannel::initialize(cam_is_type_t isType)
 
     streamDim.width = mCamera3Stream->width;
     streamDim.height = mCamera3Stream->height;
+    if (mVidhanceInput) {
+        streamDim = mVidhanceDim;
+    }
 
     //In DualCamera usecase for Asymetric mode
     QCamera3HardwareInterface* hal_obj = (QCamera3HardwareInterface*)mUserData;

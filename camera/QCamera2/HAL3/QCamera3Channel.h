@@ -220,6 +220,8 @@ public:
             QCamera3Stream *stream);
     static void vidhanceDone(void *owner, void *cookie, bool ok);
     void finishVidhanceFrame(mm_camera_super_buf_t *super_frame, bool ok);
+    void setVidhanceInput(const cam_dimension_t &dim);
+    bool isVidhanceInput() const { return mVidhanceInput; }
     virtual QCamera3StreamMem *getStreamBufs(uint32_t len);
     virtual void putStreamBufs();
     virtual int32_t registerBuffer(buffer_handle_t *buffer, cam_is_type_t isType);
@@ -293,6 +295,11 @@ protected:
     Mutex mDropReprocBuffersLock;
     android::List<mm_camera_super_buf_t *> mOutOfSequenceBuffers;
     android::List<uint32_t> mReprocDropBufferList;
+
+    bool mVidhanceInput;
+    cam_dimension_t mVidhanceDim;
+    android::List<uint32_t> mFreeVidhanceBufs;
+    Mutex mVidhanceBufLock;
 
 private:
 
