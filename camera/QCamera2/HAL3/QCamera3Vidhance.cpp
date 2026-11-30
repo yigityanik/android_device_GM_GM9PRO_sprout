@@ -38,6 +38,8 @@ static const int64_t kTimestampOffsetNs = -5418152;
 static const int64_t kRollingShutterNs = 42360192;
 static const float kFocalLength = 0.7823909f;
 static const float kPipelineCropFactor = 0.9524f;
+static const int32_t kSensorWidth = 4032;
+static const int32_t kSensorHeight = 3024;
 static const int32_t kGyroPeriodUs = 5000;
 static const int64_t kGyroHistoryNs = 2000000000LL;
 static const int32_t kPoolFormat = 0x7FA30C04;
@@ -539,18 +541,38 @@ bool QCamera3Vidhance::submit(const VidhanceFrame &src, const VidhanceFrame &dst
         std::lock_guard<std::mutex> lock(mJobLock);
         mJobs.push_back(job);
     }
-    int32_t cropW = (int32_t)(width * kPipelineCropFactor);
-    int32_t cropH = (int32_t)(height * kPipelineCropFactor);
+    float crop = kPipelineCropFactor;
+    int32_t regionW = (int32_t)((float)kSensorWidth * crop);
+    int32_t cropX = (int32_t)((1.0f - crop) * 0.5f * (float)kSensorWidth);
+    int32_t cropY = (int32_t)((1.0f - crop) * 0.5f * (float)kSensorHeight);
+    int32_t cropW = regionW;
+    int32_t cropH = (int32_t)((float)kSensorHeight * crop);
+    float inAspect = (float)width / (float)height;
+    float cropAspect = (float)cropW / (float)cropH;
+    if (inAspect - cropAspect > 0.001f) {
+        float s = cropAspect / inAspect;
+        cropY = (int32_t)((float)cropY + (1.0f - s) * 0.5f * (float)cropH);
+        cropH = (int32_t)(s * (float)cropH);
+    } else if (cropAspect - inAspect > 0.001f) {
+        float s = inAspect / cropAspect;
+        cropX = (int32_t)((float)cropX + (1.0f - s) * 0.5f * (float)cropW);
+        cropW = (int32_t)(s * (float)cropW);
+    }
+    double ratioW = (double)cropW / (double)(cropW + 2 * cropX);
+    double ratioH = (double)cropH / (double)(cropH + 2 * cropY);
+    float focal = (float)((double)(kFocalLength * (float)width) / ratioW);
+    int64_t rollingNs = (int64_t)((double)kRollingShutterNs * ratioH);
+    int64_t frameNs = timestampNs + kTimestampOffsetNs +
+            (int64_t)((1.0 - ratioH) * (double)kRollingShutterNs * 0.5);
+    float zoom = (float)regionW / (float)cropW;
     vidhance_input_t *input = vidhance_input_from_image(image);
-    vidhance_input_set_timestamp(input,
-            vidhance_date_time_from_nanoseconds(timestampNs + kTimestampOffsetNs));
+    vidhance_input_set_timestamp(input, vidhance_date_time_from_nanoseconds(frameNs));
     vidhance_input_set_rolling_shutter_time(input,
-            vidhance_time_span_from_nanoseconds(kRollingShutterNs));
-    vidhance_input_set_focal_length(input, kFocalLength);
-    vidhance_input_set_zoom(input, (float)width / (float)cropW);
+            vidhance_time_span_from_nanoseconds(rollingNs));
+    vidhance_input_set_focal_length(input, focal);
+    vidhance_input_set_zoom(input, zoom);
     vidhance_input_set_master_resolution(input, vidhance_int_vector_2d_new(width, height));
-    vidhance_input_set_applied_crop_region(input,
-            vidhance_int_vector_2d_new((width - cropW) / 2, (height - cropH) / 2),
+    vidhance_input_set_applied_crop_region(input, vidhance_int_vector_2d_new(cropX, cropY),
             vidhance_int_vector_2d_new(cropW, cropH));
     vidhance_input_set_render_target(input, target);
     vidhance_input_set_user_data(input, job);
