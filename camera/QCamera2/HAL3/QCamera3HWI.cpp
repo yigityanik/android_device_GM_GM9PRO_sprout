@@ -477,6 +477,7 @@ QCamera3HardwareInterface::QCamera3HardwareInterface(uint32_t cameraId,
       mHFRVideoFps(DEFAULT_VIDEO_FPS),
       mOpMode(CAMERA3_STREAM_CONFIGURATION_NORMAL_MODE),
       mStreamConfig(false),
+      mVidhanceEnabled(false),
       mCommon(),
       mQCFARawChannel(NULL),
       mFirstFrameNumberInBatch(0),
@@ -1127,6 +1128,9 @@ int QCamera3HardwareInterface::closeCamera()
 
     LOGI("[KPI Perf]: E PROFILE_CLOSE_CAMERA camera id %d",
              mCameraId);
+
+    mVidhanceEnabled = false;
+    QCamera3Vidhance::getInstance()->stop();
 
     // unmap memory for related cam sync buffer
     mCameraHandle->ops->unmap_buf(mCameraHandle->camera_handle,
@@ -1887,6 +1891,9 @@ int QCamera3HardwareInterface::configureStreams(
     ATRACE_CAMSCOPE_CALL(CAMSCOPE_HAL3_CFG_STRMS);
     int rc = 0;
 
+    mVidhanceEnabled = false;
+    QCamera3Vidhance::getInstance()->stop();
+
     // Acquire perfLock before configure streams
     mPerfLockMgr.acquirePerfLock(PERF_LOCK_START_PREVIEW);
     rc = configureStreamsPerfLocked(streamList);
@@ -2644,7 +2651,9 @@ int QCamera3HardwareInterface::configureStreamsPerfLocked(
                     newStream->usage |=
                          (GRALLOC_USAGE_SW_READ_RARELY |
                          GRALLOC_USAGE_SW_WRITE_RARELY |
-                         GRALLOC_USAGE_HW_CAMERA_WRITE);
+                         GRALLOC_USAGE_HW_CAMERA_WRITE |
+                         GRALLOC_USAGE_HW_RENDER |
+                         GRALLOC_USAGE_HW_TEXTURE);
                 else if (IS_USAGE_ZSL(newStream->usage))
                 {
                     LOGD("ZSL usage flag skipping");
@@ -5251,6 +5260,10 @@ int QCamera3HardwareInterface::processCaptureRequest(
         if (meta.exists(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE)) {
             fwkVideoStabMode = meta.find(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE).data.u8[0];
         }
+        mVidhanceEnabled = (fwkVideoStabMode == ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON);
+        if (!mVidhanceEnabled) {
+            QCamera3Vidhance::getInstance()->stop();
+        }
 
         // If EIS setprop is enabled & if first capture setting has EIS enabled then only
         // turn it on for video/preview
@@ -5985,6 +5998,17 @@ no_error:
          * recording. In batchmode the same settings except frame number is
          * repeated in each request of the batch.
          */
+        if (request->settings != NULL) {
+            camera_metadata_ro_entry_t vstab;
+            if (find_camera_metadata_ro_entry(request->settings,
+                    ANDROID_CONTROL_VIDEO_STABILIZATION_MODE, &vstab) == 0 && vstab.count > 0) {
+                mVidhanceEnabled =
+                        (vstab.data.u8[0] == ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON);
+            }
+        }
+        if (!isVidBufRequested || !mVidhanceEnabled) {
+            QCamera3Vidhance::getInstance()->flush();
+        }
         if (!mBatchSize ||
            (mBatchSize && !isVidBufRequested) ||
            (mBatchSize && isVidBufRequested && !mToBeQueuedVidBufs)) {
@@ -6631,6 +6655,8 @@ int QCamera3HardwareInterface::flush(bool restartChannels)
     pthread_mutex_lock(&mMutex);
     mFlush = true;
     pthread_mutex_unlock(&mMutex);
+
+    QCamera3Vidhance::getInstance()->stop();
 
     if (isDualCamera()) {
         setDCLowPowerMode(MM_CAMERA_DUAL_CAM);
@@ -9670,7 +9696,7 @@ int QCamera3HardwareInterface::initStaticMetadata(uint32_t cameraId)
             break;
         }
     }
-    if (eis_prop_set && eisSupported) {
+    if (eis_prop_set || eisSupported) {
         availableVstabModes.add(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON);
     }
     staticInfo.update(ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,

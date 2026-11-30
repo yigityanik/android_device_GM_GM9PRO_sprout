@@ -218,6 +218,8 @@ public:
             __unused bool internalRequest, __unused bool meteringOnly);
     virtual void streamCbRoutine(mm_camera_super_buf_t *super_frame,
             QCamera3Stream *stream);
+    static void vidhanceDone(void *owner, void *cookie, bool ok);
+    void finishVidhanceFrame(mm_camera_super_buf_t *super_frame, bool ok);
     virtual QCamera3StreamMem *getStreamBufs(uint32_t len);
     virtual void putStreamBufs();
     virtual int32_t registerBuffer(buffer_handle_t *buffer, cam_is_type_t isType);

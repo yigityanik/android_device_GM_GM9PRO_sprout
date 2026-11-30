@@ -624,6 +624,7 @@ private:
 public:
     uint32_t mOpMode;
     bool mStreamConfig;
+    bool mVidhanceEnabled;
     QCameraCommon   mCommon;
     cam_format_t mRdiModeFmt;
     QCamera3QCfaRawChannel *mQCFARawChannel;
