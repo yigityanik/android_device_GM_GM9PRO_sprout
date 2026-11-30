@@ -5260,6 +5260,12 @@ int QCamera3HardwareInterface::processCaptureRequest(
         if (meta.exists(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE)) {
             fwkVideoStabMode = meta.find(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE).data.u8[0];
         }
+        int32_t maxFps = 30;
+        if (meta.exists(ANDROID_CONTROL_AE_TARGET_FPS_RANGE)) {
+            maxFps = meta.find(ANDROID_CONTROL_AE_TARGET_FPS_RANGE).data.i32[1];
+        }
+        bool highFps = maxFps > 30;
+        QCamera3Vidhance::getInstance()->setHighFrameRate(highFps);
         mVidhanceEnabled = (fwkVideoStabMode == ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON);
         if (!mVidhanceEnabled) {
             QCamera3Vidhance::getInstance()->stop();
@@ -5273,8 +5279,9 @@ int QCamera3HardwareInterface::processCaptureRequest(
                     continue;
                 }
                 cam_dimension_t in;
-                in.width = ((int32_t)(s->width / 0.8f) + 3) & ~3;
-                in.height = ((int32_t)(s->height / 0.8f) + 3) & ~3;
+                float margin = highFps ? 1.0f : 0.8f;
+                in.width = ((int32_t)(s->width / margin) + 3) & ~3;
+                in.height = ((int32_t)(s->height / margin) + 3) & ~3;
                 for (uint32_t i = 0; i < mStreamConfigInfo.num_streams; i++) {
                     if (mStreamConfigInfo.type[i] == CAM_STREAM_TYPE_VIDEO &&
                             mStreamConfigInfo.stream_sizes[i].width == (int32_t)s->width &&

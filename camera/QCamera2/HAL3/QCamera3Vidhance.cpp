@@ -36,6 +36,7 @@ namespace qcamera {
 
 static const int64_t kTimestampOffsetNs = -5418152;
 static const int64_t kRollingShutterNs = 42360192;
+static const int64_t kRollingShutterHighFrameRateNs = 8490000;
 static const float kFocalLength = 0.7823909f;
 static const float kPipelineCropFactor = 0.9524f;
 static const int32_t kSensorWidth = 4032;
@@ -170,7 +171,7 @@ QCamera3Vidhance *QCamera3Vidhance::getInstance()
 QCamera3Vidhance::QCamera3Vidhance()
     : mLib(nullptr), mLoaded(false), mSettings(nullptr), mContext(nullptr),
       mGyroSensor(nullptr), mWidth(0), mHeight(0), mFrameLen(0), mFlushing(false),
-      mExposureNs(0), mSensitivity(0), mGyroHandle(-1)
+      mExposureNs(0), mSensitivity(0), mHighFrameRate(false), mGyroHandle(-1)
 {
 }
 
@@ -562,10 +563,11 @@ bool QCamera3Vidhance::submit(const VidhanceFrame &src, const VidhanceFrame &dst
     }
     double ratioW = (double)cropW / (double)(cropW + 2 * cropX);
     double ratioH = (double)cropH / (double)(cropH + 2 * cropY);
+    int64_t sensorRollingNs = mHighFrameRate ? kRollingShutterHighFrameRateNs : kRollingShutterNs;
     float focal = (float)((double)(kFocalLength * (float)width) / ratioW);
-    int64_t rollingNs = (int64_t)((double)kRollingShutterNs * ratioH);
+    int64_t rollingNs = (int64_t)((double)sensorRollingNs * ratioH);
     int64_t frameNs = timestampNs + kTimestampOffsetNs +
-            (int64_t)((1.0 - ratioH) * (double)kRollingShutterNs * 0.5);
+            (int64_t)((1.0 - ratioH) * (double)sensorRollingNs * 0.5);
     float zoom = (float)regionW / (float)cropW;
     vidhance_input_t *input = vidhance_input_from_image(image);
     vidhance_input_set_timestamp(input, vidhance_date_time_from_nanoseconds(frameNs));

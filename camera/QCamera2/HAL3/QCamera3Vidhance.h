@@ -52,6 +52,7 @@ public:
 
     void setExposureTime(int64_t ns) { mExposureNs = ns; }
     void setSensitivity(int32_t iso) { mSensitivity = iso; }
+    void setHighFrameRate(bool on) { mHighFrameRate = on; }
     void onGyro(int64_t timestampNs, float x, float y, float z);
     vidhance_angular_velocity_measurements_t *getMeasurements(vidhance_date_time_t from,
             vidhance_time_span_t span);
@@ -101,6 +102,7 @@ private:
     std::atomic<bool> mFlushing;
     std::atomic<int64_t> mExposureNs;
     std::atomic<int32_t> mSensitivity;
+    std::atomic<bool> mHighFrameRate;
     std::mutex mJobLock;
     std::deque<Job *> mJobs;
     std::vector<Slot> mPool;
