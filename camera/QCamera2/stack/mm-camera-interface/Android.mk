@@ -23,7 +23,7 @@ ifeq ($(strip $(TARGET_USES_ION)),true)
 LOCAL_CFLAGS += -DUSE_ION
 endif
 
-ifeq ($(shell expr $(TARGET_KERNEL_VERSION) \>= 4.4), 1)
+ifneq (,$(filter 4.4 4.9 4.14 4.19,$(TARGET_KERNEL_VERSION)))
 LOCAL_CFLAGS += -DUSE_KERNEL_VERSION_GE_4_4_DEFS
 endif
 
