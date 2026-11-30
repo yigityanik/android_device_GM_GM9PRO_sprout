@@ -5,10 +5,46 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
+#include <android/frameworks/sensorservice/1.0/IEventQueue.h>
+#include <android/frameworks/sensorservice/1.0/IEventQueueCallback.h>
+#include <android/frameworks/sensorservice/1.0/ISensorManager.h>
+#include <android/hardware/sensors/1.0/types.h>
 #include <log/log.h>
 
+using android::sp;
+using android::hardware::Return;
+using android::hardware::Void;
+using android::frameworks::sensorservice::V1_0::IEventQueue;
+using android::frameworks::sensorservice::V1_0::IEventQueueCallback;
+using android::frameworks::sensorservice::V1_0::ISensorManager;
+using android::frameworks::sensorservice::V1_0::Result;
+using android::hardware::sensors::V1_0::Event;
+using android::hardware::sensors::V1_0::SensorInfo;
+using android::hardware::sensors::V1_0::SensorType;
+
 namespace qcamera {
+
+static const int32_t kGyroPeriodUs = 5000;
+static const int64_t kGyroHistoryNs = 2000000000LL;
+
+namespace {
+
+class GyroCallback : public IEventQueueCallback {
+public:
+    explicit GyroCallback(QCamera3Vidhance *owner) : mOwner(owner) {}
+    Return<void> onEvent(const Event &e) override {
+        if (e.sensorType == SensorType::GYROSCOPE) {
+            mOwner->onGyro(e.timestamp, e.u.vec3.x, e.u.vec3.y, e.u.vec3.z);
+        }
+        return Void();
+    }
+private:
+    QCamera3Vidhance *mOwner;
+};
+
+}
 
 QCamera3Vidhance *QCamera3Vidhance::getInstance()
 {
@@ -17,7 +53,7 @@ QCamera3Vidhance *QCamera3Vidhance::getInstance()
 }
 
 QCamera3Vidhance::QCamera3Vidhance()
-    : mLib(nullptr), mLoaded(false)
+    : mLib(nullptr), mLoaded(false), mGyroHandle(-1)
 {
 }
 
@@ -78,6 +114,86 @@ bool QCamera3Vidhance::load()
 #undef VDH_LOAD
     mLoaded = true;
     return true;
+}
+
+bool QCamera3Vidhance::startGyro()
+{
+    sp<ISensorManager> manager = ISensorManager::getService();
+    if (manager == nullptr) {
+        ALOGE("ISensorManager unavailable");
+        return false;
+    }
+    bool found = false;
+    manager->getDefaultSensor(SensorType::GYROSCOPE,
+            [&](const SensorInfo &info, Result r) {
+                if (r == Result::OK) {
+                    mGyroHandle = info.sensorHandle;
+                    found = true;
+                }
+            });
+    if (!found) {
+        ALOGE("no gyroscope");
+        return false;
+    }
+    mQueueCb = new GyroCallback(this);
+    manager->createEventQueue(mQueueCb,
+            [&](const sp<IEventQueue> &q, Result r) {
+                if (r == Result::OK) {
+                    mQueue = q;
+                }
+            });
+    if (mQueue == nullptr) {
+        ALOGE("createEventQueue failed");
+        return false;
+    }
+    Return<Result> r = mQueue->enableSensor(mGyroHandle, kGyroPeriodUs, 0);
+    if (!r.isOk() || r != Result::OK) {
+        ALOGE("enableSensor failed");
+        mQueue = nullptr;
+        return false;
+    }
+    return true;
+}
+
+void QCamera3Vidhance::stopGyro()
+{
+    if (mQueue != nullptr) {
+        mQueue->disableSensor(mGyroHandle);
+        mQueue = nullptr;
+    }
+    mQueueCb = nullptr;
+    std::lock_guard<std::mutex> lock(mGyroLock);
+    mGyro.clear();
+}
+
+void QCamera3Vidhance::onGyro(int64_t timestampNs, float x, float y, float z)
+{
+    std::lock_guard<std::mutex> lock(mGyroLock);
+    mGyro.push_back({timestampNs, x, y, z});
+    while (!mGyro.empty() && timestampNs - mGyro.front().ts > kGyroHistoryNs) {
+        mGyro.pop_front();
+    }
+}
+
+vidhance_angular_velocity_measurements_t *QCamera3Vidhance::getMeasurements(
+        vidhance_date_time_t from, vidhance_time_span_t span)
+{
+    int64_t fromNs = vidhance_date_time_to_nanoseconds(from);
+    int64_t spanNs = vidhance_time_span_to_nanoseconds(span);
+    vidhance_angular_velocity_measurements_t *list =
+            vidhance_angular_velocity_measurements_new_v2();
+    std::lock_guard<std::mutex> lock(mGyroLock);
+    for (const GyroSample &s : mGyro) {
+        int64_t ts = s.ts;
+        if (ts < fromNs || ts > fromNs + spanNs) {
+            continue;
+        }
+        vidhance_angular_velocity_measurement_t m = vidhance_angular_velocity_measurement_new(
+                vidhance_date_time_from_nanoseconds(ts),
+                vidhance_float_vector_3d_new(s.x, s.y, s.z));
+        vidhance_angular_velocity_measurements_add(list, m);
+    }
+    return list;
 }
 
 }

@@ -2,8 +2,24 @@
 #define __QCAMERA3_VIDHANCE_H__
 
 #include <stdint.h>
+#include <deque>
+#include <atomic>
+#include <mutex>
+
+#include <utils/StrongPointer.h>
 
 #include "vidhance.h"
+
+namespace android {
+namespace frameworks {
+namespace sensorservice {
+namespace V1_0 {
+struct IEventQueue;
+struct IEventQueueCallback;
+}
+}
+}
+}
 
 namespace qcamera {
 
@@ -11,12 +27,29 @@ class QCamera3Vidhance {
 public:
     static QCamera3Vidhance *getInstance();
 
+    void onGyro(int64_t timestampNs, float x, float y, float z);
+    vidhance_angular_velocity_measurements_t *getMeasurements(vidhance_date_time_t from,
+            vidhance_time_span_t span);
+
 private:
     QCamera3Vidhance();
     bool load();
+    bool startGyro();
+    void stopGyro();
+
+    struct GyroSample {
+        int64_t ts;
+        float x, y, z;
+    };
 
     void *mLib;
     bool mLoaded;
+
+    std::mutex mGyroLock;
+    std::deque<GyroSample> mGyro;
+    android::sp<android::frameworks::sensorservice::V1_0::IEventQueue> mQueue;
+    android::sp<android::frameworks::sensorservice::V1_0::IEventQueueCallback> mQueueCb;
+    int32_t mGyroHandle;
 
 #define VDH_FN(name) decltype(&::name) name
     VDH_FN(vidhance_date_time_from_nanoseconds);
