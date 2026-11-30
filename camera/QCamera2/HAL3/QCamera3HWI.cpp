@@ -91,6 +91,7 @@ namespace qcamera {
 #define MAX_PROCESSED_STREAMS  3
 /* Batch mode is enabled only if FPS set is equal to or greater than this */
 #define MIN_FPS_FOR_BATCH_MODE (120)
+#define MAX_INFLIGHT_60FPS_REQUESTS (10)
 #define PREVIEW_FPS_FOR_HFR    (30)
 #define DEFAULT_VIDEO_FPS      (30.0)
 #define TEMPLATE_MAX_PREVIEW_FPS (30.0)
@@ -137,6 +138,27 @@ cam_capability_t *gCamCapability[MM_CAMERA_MAX_NUM_SENSORS];
 const camera_metadata_t *gStaticMetadata[MM_CAMERA_MAX_NUM_SENSORS];
 extern pthread_mutex_t gCamLock;
 volatile uint32_t gCamHal3LogLevel = 1;
+
+static cam_dimension_t get60FpsMaxDim(uint32_t cameraId)
+{
+    cam_dimension_t maxDim = {0, 0};
+    cam_capability_t *cap = gCamCapability[cameraId];
+    if (cap == NULL) {
+        return maxDim;
+    }
+    for (size_t i = 0; i < (size_t)MIN(cap->hfr_tbl_cnt, (size_t)CAM_HFR_MODE_MAX); i++) {
+        if (cap->hfr_tbl[i].mode != CAM_HFR_MODE_60FPS) {
+            continue;
+        }
+        for (size_t j = 0; j < (size_t)MIN(cap->hfr_tbl[i].dim_cnt, MAX_SIZES_CNT); j++) {
+            if (cap->hfr_tbl[i].dim[j].width * cap->hfr_tbl[i].dim[j].height >
+                    maxDim.width * maxDim.height) {
+                maxDim = cap->hfr_tbl[i].dim[j];
+            }
+        }
+    }
+    return maxDim;
+}
 extern uint8_t gNumCameraSessions;
 
 const QCamera3HardwareInterface::QCameraPropMap QCamera3HardwareInterface::CDS_MAP [] = {
@@ -735,7 +757,7 @@ QCamera3HardwareInterface::~QCamera3HardwareInterface()
             stream_config_info.buffer_info.min_buffers = MIN_INFLIGHT_REQUESTS;
             stream_config_info.buffer_info.max_buffers =
                     m_bIs4KVideo ? 0 :
-                    m_bEis3PropertyEnabled ? MAX_VIDEO_BUFFERS : MAX_INFLIGHT_REQUESTS;
+                    m_bEis3PropertyEnabled ? MAX_VIDEO_BUFFERS : MAX_INFLIGHT_60FPS_REQUESTS + 2;
             clear_metadata_buffer(mParameters);
             ADD_SET_PARAM_ENTRY_TO_BATCH(mParameters, CAM_INTF_META_STREAM_INFO,
                     stream_config_info);
@@ -752,7 +774,7 @@ QCamera3HardwareInterface::~QCamera3HardwareInterface()
                 stream_config_info.buffer_info.min_buffers = MIN_INFLIGHT_REQUESTS;
                 stream_config_info.buffer_info.max_buffers =
                         m_bIs4KVideo ? 0 :
-                        m_bEis3PropertyEnabled ? MAX_VIDEO_BUFFERS : MAX_INFLIGHT_REQUESTS;
+                        m_bEis3PropertyEnabled ? MAX_VIDEO_BUFFERS : MAX_INFLIGHT_60FPS_REQUESTS + 2;
                 clear_metadata_buffer(mAuxParameters);
                 ADD_SET_PARAM_ENTRY_TO_BATCH(mAuxParameters, CAM_INTF_META_STREAM_INFO,
                         stream_config_info);
@@ -2677,11 +2699,13 @@ int QCamera3HardwareInterface::configureStreamsPerfLocked(
                             mDummyBatchStream = *newStream;
                             mDummyBatchStream.usage |= GRALLOC_USAGE_HW_VIDEO_ENCODER;
                         }
-                        int bufferCount = MAX_INFLIGHT_REQUESTS;
+                        int bufferCount = MAX_INFLIGHT_60FPS_REQUESTS + 2;
                         if (mStreamConfigInfo.type[mStreamConfigInfo.num_streams] ==
                                 CAM_STREAM_TYPE_VIDEO) {
                             if (m_bEis3PropertyEnabled /* hint for EIS 3 needed here */)
                                 bufferCount = MAX_VIDEO_BUFFERS;
+                            else
+                                bufferCount = MAX_INFLIGHT_60FPS_REQUESTS + 2;
                         }
                         channel = new QCamera3RegularChannel(mCameraHandle->camera_handle,
                                 mChannelHandle, mCameraHandle->ops, captureResultCb,
@@ -3092,7 +3116,7 @@ int QCamera3HardwareInterface::configureStreamsPerfLocked(
     mStreamConfigInfo.buffer_info.min_buffers = MIN_INFLIGHT_REQUESTS;
     mStreamConfigInfo.buffer_info.max_buffers =
             m_bIs4KVideo ? 0 :
-            m_bEis3PropertyEnabled ? MAX_VIDEO_BUFFERS : MAX_INFLIGHT_REQUESTS;
+            m_bEis3PropertyEnabled ? MAX_VIDEO_BUFFERS : MAX_INFLIGHT_60FPS_REQUESTS + 2;
 
     /* Initialize mPendingRequestInfo and mPendingBuffersMap */
     for (pendingRequestIterator i = mPendingRequestsList.begin();
@@ -5147,7 +5171,7 @@ int QCamera3HardwareInterface::processCaptureRequest(
                     MIN_INFLIGHT_REQUESTS;
             stream_config_info.buffer_info.max_buffers =
                     m_bIs4KVideo ? 0 :
-                    m_bEis3PropertyEnabled ? MAX_VIDEO_BUFFERS : MAX_INFLIGHT_REQUESTS;
+                    m_bEis3PropertyEnabled ? MAX_VIDEO_BUFFERS : MAX_INFLIGHT_60FPS_REQUESTS + 2;
             clear_metadata_buffer(mParameters);
             ADD_SET_PARAM_ENTRY_TO_BATCH(mParameters,
                     CAM_INTF_PARM_HAL_VERSION, hal_version);
@@ -5371,7 +5395,8 @@ int QCamera3HardwareInterface::processCaptureRequest(
                 int32_t max_fps =
                     (int32_t) meta.find(ANDROID_CONTROL_AE_TARGET_FPS_RANGE).data.i32[1];
                 if (max_fps == 60) {
-                    mMinInFlightRequests = MIN_INFLIGHT_60FPS_REQUESTS;
+                    mMinInFlightRequests = MAX_INFLIGHT_60FPS_REQUESTS;
+                    mMaxInFlightRequests = MAX_INFLIGHT_60FPS_REQUESTS;
                 }
                 /* For HFR, more buffers are dequeued upfront to improve the performance */
                 if (mBatchSize) {
@@ -9599,10 +9624,24 @@ int QCamera3HardwareInterface::initStaticMetadata(uint32_t cameraId)
     staticInfo.update(ANDROID_SCALER_AVAILABLE_RAW_SIZES,
             available_raw_sizes, count * 2);
 
-    int32_t available_fps_ranges[MAX_SIZES_CNT * 2];
+    int32_t available_fps_ranges[MAX_SIZES_CNT * 2 + 2];
     count = MIN(gCamCapability[cameraId]->fps_ranges_tbl_cnt, MAX_SIZES_CNT);
     makeFPSTable(gCamCapability[cameraId]->fps_ranges_tbl,
             count, MAX_SIZES_CNT, available_fps_ranges);
+    cam_dimension_t hfr60_max_dim = get60FpsMaxDim(cameraId);
+    if (hfr60_max_dim.width > 0) {
+        bool has60 = false;
+        for (size_t i = 0; i < count; i++) {
+            if (available_fps_ranges[2 * i + 1] >= 60) {
+                has60 = true;
+            }
+        }
+        if (!has60) {
+            available_fps_ranges[2 * count] = 60;
+            available_fps_ranges[2 * count + 1] = 60;
+            count++;
+        }
+    }
     staticInfo.update(ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES,
             available_fps_ranges, count * 2);
 
@@ -9829,7 +9868,14 @@ int QCamera3HardwareInterface::initStaticMetadata(uint32_t cameraId)
                 available_min_durations.add(scalar_formats[j]);
                 available_min_durations.add(gCamCapability[cameraId]->picture_sizes_tbl[i].width);
                 available_min_durations.add(gCamCapability[cameraId]->picture_sizes_tbl[i].height);
-                available_min_durations.add(gCamCapability[cameraId]->picture_min_duration[i]);
+                if (scalar_formats[j] != HAL_PIXEL_FORMAT_BLOB &&
+                        gCamCapability[cameraId]->picture_sizes_tbl[i].width <= hfr60_max_dim.width &&
+                        gCamCapability[cameraId]->picture_sizes_tbl[i].height <= hfr60_max_dim.height) {
+                    available_min_durations.add(MIN(gCamCapability[cameraId]->picture_min_duration[i],
+                            (int64_t)(NSEC_PER_SEC / 60)));
+                } else {
+                    available_min_durations.add(gCamCapability[cameraId]->picture_min_duration[i]);
+                }
             }
             break;
         }
@@ -10135,7 +10181,7 @@ int QCamera3HardwareInterface::initStaticMetadata(uint32_t cameraId)
                       avail_testpattern_modes,
                       size);
 
-    uint8_t max_pipeline_depth = (uint8_t)(MAX_INFLIGHT_REQUESTS + EMPTY_PIPELINE_DELAY + FRAME_SKIP_DELAY);
+    uint8_t max_pipeline_depth = (uint8_t)(MAX_INFLIGHT_60FPS_REQUESTS + EMPTY_PIPELINE_DELAY + FRAME_SKIP_DELAY);
     staticInfo.update(ANDROID_REQUEST_PIPELINE_MAX_DEPTH,
                       &max_pipeline_depth,
                       1);
@@ -12064,6 +12110,17 @@ int32_t QCamera3HardwareInterface::setHalFpsRange(const CameraMetadata &settings
         /* HFR mode is session param in backend/ISP. This should be reset when
          * in non-HFR mode  */
         cam_hfr_mode_t hfrMode = CAM_HFR_MODE_OFF;
+        if (fps_range.max_fps >= 60 && fps_range.max_fps < MIN_FPS_FOR_BATCH_MODE &&
+                get60FpsMaxDim(mCameraId).width > 0) {
+            hfrMode = CAM_HFR_MODE_60FPS;
+            fps_range.min_fps = 30;
+            fps_range.video_min_fps = 60;
+            fps_range.video_max_fps = 60;
+            uint32_t abMode = CAM_ANTIBANDING_MODE_OFF;
+            if (ADD_SET_PARAM_ENTRY_TO_BATCH(hal_metadata, CAM_INTF_PARM_ANTIBANDING, abMode)) {
+                return BAD_VALUE;
+            }
+        }
         if (ADD_SET_PARAM_ENTRY_TO_BATCH(hal_metadata, CAM_INTF_PARM_HFR, hfrMode)) {
             return BAD_VALUE;
         }
