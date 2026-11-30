@@ -945,6 +945,11 @@ void QCamera3ProcessingChannel::streamCbRoutine(mm_camera_super_buf_t *super_fra
         dumpYUV(super_frame->bufs[0], dim, offset, QCAMERA_DUMP_FRM_CALLBACK);
     }
 
+    if (mVidhanceInput) {
+        handleVidhanceInput(super_frame, stream);
+        return;
+    }
+
     if (stream->getMyType() == CAM_STREAM_TYPE_VIDEO &&
             ((QCamera3HardwareInterface *)mUserData)->mVidhanceEnabled &&
             !IS_BUFFER_ERROR(super_frame->bufs[0]->flags) && mOutOfSequenceBuffers.empty()) {
@@ -1582,6 +1587,106 @@ int32_t QCamera3ProcessingChannel::requestVidhanceInput(buffer_handle_t *buffer,
         }
     }
     return NO_ERROR;
+}
+
+void QCamera3ProcessingChannel::handleVidhanceInput(mm_camera_super_buf_t *super_frame,
+        QCamera3Stream *stream)
+{
+    mm_camera_buf_def_t *frame = super_frame->bufs[0];
+    uint32_t inputIndex = frame->buf_idx;
+    int32_t frameNumber = mMemory.getFrameNumber(inputIndex);
+    int32_t index = (frameNumber >= 0) ? mMemory.getGrallocBufferIndex(frameNumber) : -1;
+    if (index < 0) {
+        LOGE("No output buffer for Vidhance input %d frame %d", inputIndex, frameNumber);
+        returnVidhanceInput(inputIndex);
+        free(super_frame);
+        return;
+    }
+
+    if (IS_BUFFER_ERROR(frame->flags)) {
+        returnVidhanceInput(inputIndex);
+        free(super_frame);
+        mChannelCbBufErr(this, frameNumber, CAMERA3_BUFFER_STATUS_ERROR, mUserData);
+        camera3_stream_buffer_t result;
+        memset(&result, 0, sizeof(result));
+        result.stream = mCamera3Stream;
+        result.buffer = (buffer_handle_t *)mMemory.getBufferHandle(index);
+        result.status = CAMERA3_BUFFER_STATUS_ERROR;
+        result.acquire_fence = -1;
+        result.release_fence = -1;
+        mMemory.unregisterBuffer(index);
+        if (mChannelCB) {
+            mChannelCB(NULL, &result, (uint32_t)frameNumber, false, mUserData);
+        }
+        return;
+    }
+
+    cam_dimension_t dim;
+    cam_frame_len_offset_t offset;
+    memset(&dim, 0, sizeof(dim));
+    memset(&offset, 0, sizeof(offset));
+    stream->getFrameDimension(dim);
+    stream->getFrameOffset(offset);
+
+    cam_stream_info_t info = *stream->getStreamInfo();
+    info.dim.width = (int32_t)mCamera3Stream->width;
+    info.dim.height = (int32_t)mCamera3Stream->height;
+    cam_stream_buf_plane_info_t planes;
+    memset(&planes, 0, sizeof(planes));
+    mm_stream_calc_offset_video(&info, &mPaddingInfo, &planes);
+
+    mMemory.invalidateCache(inputIndex);
+    uint8_t *srcBase = (uint8_t *)frame->buffer + offset.mp[0].offset;
+    VidhanceFrame src = {srcBase, srcBase + offset.mp[0].len, dim.width, dim.height,
+            offset.mp[0].stride, NULL};
+    uint8_t *dstBase = (uint8_t *)mMemory.getPtr((uint32_t)index) + planes.plane_info.mp[0].offset;
+    buffer_handle_t *dstHandle = (buffer_handle_t *)mMemory.getBufferHandle((uint32_t)index);
+    VidhanceFrame dst = {dstBase, dstBase + planes.plane_info.mp[0].len, info.dim.width,
+            info.dim.height, planes.plane_info.mp[0].stride,
+            (dstHandle != NULL) ? *dstHandle : NULL};
+    int64_t ts = (int64_t)frame->ts.tv_sec * 1000000000LL + frame->ts.tv_nsec;
+
+    bool submitted = false;
+    if (((QCamera3HardwareInterface *)mUserData)->mVidhanceEnabled) {
+        QCamera3Vidhance *vidhance = QCamera3Vidhance::getInstance();
+        if (vidhance->start(dim.width, dim.height, offset.frame_len - offset.mp[0].offset)) {
+            submitted = vidhance->submit(src, dst, ts, vidhanceOutputDone, this,
+                    (void *)(uintptr_t)index);
+        }
+    }
+    if (!submitted) {
+        QCamera3Vidhance::copyCenter(src, dst);
+    }
+    returnVidhanceInput(inputIndex);
+    free(super_frame);
+    if (!submitted) {
+        finishVidhanceOutput((uint32_t)index, true);
+    }
+}
+
+void QCamera3ProcessingChannel::vidhanceOutputDone(void *owner, void *cookie, bool ok)
+{
+    static_cast<QCamera3ProcessingChannel *>(owner)->finishVidhanceOutput(
+            (uint32_t)(uintptr_t)cookie, ok);
+}
+
+void QCamera3ProcessingChannel::finishVidhanceOutput(uint32_t index, __unused bool ok)
+{
+    mMemory.cleanCache(index);
+    camera3_stream_buffer_t result;
+    memset(&result, 0, sizeof(result));
+    int32_t resultFrameNumber = mMemory.getFrameNumber(index);
+    result.stream = mCamera3Stream;
+    result.buffer = (buffer_handle_t *)mMemory.getBufferHandle(index);
+    result.status = CAMERA3_BUFFER_STATUS_OK;
+    result.acquire_fence = -1;
+    result.release_fence = -1;
+    if (NO_ERROR != mMemory.unregisterBuffer(index)) {
+        LOGE("Error unregistering output buffer %d", index);
+    }
+    if (0 <= resultFrameNumber && mChannelCB) {
+        mChannelCB(NULL, &result, (uint32_t)resultFrameNumber, false, mUserData);
+    }
 }
 
 /*===========================================================================
