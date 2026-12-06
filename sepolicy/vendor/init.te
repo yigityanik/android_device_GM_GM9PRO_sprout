@@ -1,0 +1,1 @@
+allow init { firmware_file bt_firmware_file }:filesystem getattr;
