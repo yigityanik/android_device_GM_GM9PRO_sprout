@@ -5266,7 +5266,10 @@ int QCamera3HardwareInterface::processCaptureRequest(
         }
         bool highFps = maxFps > 30;
         QCamera3Vidhance::getInstance()->setHighFrameRate(highFps);
-        mVidhanceEnabled = (fwkVideoStabMode == ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON);
+        // Vidhance has no crop margin above 30fps and can hand back empty
+        // (green) frames there, so only stabilize up to 30fps.
+        mVidhanceEnabled = !highFps &&
+                (fwkVideoStabMode == ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON);
         if (!mVidhanceEnabled) {
             QCamera3Vidhance::getInstance()->stop();
         } else if (mBatchSize == 0) {
