@@ -1750,6 +1750,25 @@ void QCamera3ProcessingChannel::putStreamBufs()
 }
 
 
+int32_t QCamera3ProcessingChannel::start()
+{
+    int32_t rc = QCamera3Channel::start();
+    if (rc == NO_ERROR && mStreamType == CAM_STREAM_TYPE_VIDEO &&
+            ((QCamera3HardwareInterface *)mUserData)->mVidhanceEnabled) {
+        cam_dimension_t dim;
+        cam_frame_len_offset_t offset;
+        memset(&dim, 0, sizeof(dim));
+        memset(&offset, 0, sizeof(offset));
+        if (mStreams[0] != NULL &&
+                mStreams[0]->getFrameDimension(dim) == NO_ERROR &&
+                mStreams[0]->getFrameOffset(offset) == NO_ERROR) {
+            QCamera3Vidhance::getInstance()->prewarm(dim.width, dim.height,
+                    offset.frame_len - offset.mp[0].offset);
+        }
+    }
+    return rc;
+}
+
 /*===========================================================================
  * FUNCTION   : stop
  *

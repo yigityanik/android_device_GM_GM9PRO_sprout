@@ -230,6 +230,7 @@ public:
     virtual void putStreamBufs();
     virtual int32_t registerBuffer(buffer_handle_t *buffer, cam_is_type_t isType);
 
+    virtual int32_t start();
     virtual int32_t stop();
 
     virtual reprocess_type_t getReprocessType() = 0;

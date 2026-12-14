@@ -5,6 +5,7 @@
 #include <deque>
 #include <atomic>
 #include <mutex>
+#include <thread>
 
 #include <vector>
 
@@ -44,6 +45,8 @@ public:
     static int32_t latencyFor(int32_t width, int32_t height);
     static void copyCenter(const VidhanceFrame &src, const VidhanceFrame &dst);
 
+    void preload();
+    void prewarm(int32_t width, int32_t height, uint32_t frameLen);
     bool start(int32_t width, int32_t height, uint32_t frameLen);
     void stop();
     void flush();
@@ -60,7 +63,10 @@ public:
 
 private:
     QCamera3Vidhance();
+    ~QCamera3Vidhance();
     bool load();
+    bool startInternal(int32_t width, int32_t height, uint32_t frameLen);
+    void joinWarmup();
     bool startGyro();
     void stopGyro();
     void drain();
@@ -99,6 +105,9 @@ private:
     uint32_t mFrameLen;
 
     std::recursive_mutex mCtxLock;
+    std::mutex mLoadLock;
+    std::mutex mWarmLock;
+    std::thread mWarmThread;
     std::atomic<bool> mFlushing;
     std::atomic<int64_t> mExposureNs;
     std::atomic<int32_t> mSensitivity;

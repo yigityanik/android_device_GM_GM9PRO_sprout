@@ -43,6 +43,7 @@
 
 #include "hardware/camera3.h"
 #include "HAL3/QCamera3HWI.h"
+#include "HAL3/QCamera3Vidhance.h"
 #include "util/QCameraFlash.h"
 #include "QCamera2Factory.h"
 #include "QCameraTrace.h"
@@ -136,6 +137,8 @@ QCamera2Factory::QCamera2Factory()
     } else {
         LOGI("%d camera devices detected!", mNumOfCameras);
     }
+
+    QCamera3Vidhance::getInstance()->preload();
 }
 
 /*===========================================================================

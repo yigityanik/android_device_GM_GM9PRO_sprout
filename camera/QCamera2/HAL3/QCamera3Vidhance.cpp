@@ -175,8 +175,14 @@ QCamera3Vidhance::QCamera3Vidhance()
 {
 }
 
+QCamera3Vidhance::~QCamera3Vidhance()
+{
+    joinWarmup();
+}
+
 bool QCamera3Vidhance::load()
 {
+    std::lock_guard<std::mutex> loadLock(mLoadLock);
     if (mLoaded) {
         return true;
     }
@@ -331,7 +337,42 @@ vidhance_angular_velocity_measurements_t *QCamera3Vidhance::getMeasurements(
     return list;
 }
 
+void QCamera3Vidhance::preload()
+{
+    std::thread([this]() {
+        load();
+    }).detach();
+}
+
+void QCamera3Vidhance::joinWarmup()
+{
+    std::lock_guard<std::mutex> warmLock(mWarmLock);
+    if (mWarmThread.joinable()) {
+        mWarmThread.join();
+    }
+}
+
+void QCamera3Vidhance::prewarm(int32_t width, int32_t height, uint32_t frameLen)
+{
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> warmLock(mWarmLock);
+    if (mWarmThread.joinable()) {
+        mWarmThread.join();
+    }
+    mWarmThread = std::thread([this, width, height, frameLen]() {
+        startInternal(width, height, frameLen);
+    });
+}
+
 bool QCamera3Vidhance::start(int32_t width, int32_t height, uint32_t frameLen)
+{
+    joinWarmup();
+    return startInternal(width, height, frameLen);
+}
+
+bool QCamera3Vidhance::startInternal(int32_t width, int32_t height, uint32_t frameLen)
 {
     std::lock_guard<std::recursive_mutex> ctxLock(mCtxLock);
     if (mContext != nullptr) {
@@ -470,6 +511,7 @@ void QCamera3Vidhance::flush()
 
 void QCamera3Vidhance::stop()
 {
+    joinWarmup();
     std::lock_guard<std::recursive_mutex> ctxLock(mCtxLock);
     if (mContext != nullptr) {
         vidhance_context_flush(mContext);
