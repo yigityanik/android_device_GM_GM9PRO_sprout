@@ -158,6 +158,7 @@ LOCAL_SHARED_LIBRARIES := liblog libhardware libutils libcutils libdl libsync
 LOCAL_SHARED_LIBRARIES += libmmcamera_interface libmmjpeg_interface libui libcamera_metadata
 LOCAL_SHARED_LIBRARIES += libqdMetaData libqservice libbinder
 LOCAL_SHARED_LIBRARIES += android.frameworks.sensorservice@1.0 android.hardware.sensors@1.0 libhidlbase
+LOCAL_SHARED_LIBRARIES += libbinder_ndk android.hardware.power-ndk_platform pixel-power-ext-ndk_platform
 LOCAL_SHARED_LIBRARIES += libcutils libdl libhal_dbg
 ifeq ($(IS_QC_BOKEH_SUPPORTED),true)
 LOCAL_SHARED_LIBRARIES += libdualcameraddm

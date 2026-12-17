@@ -30,10 +30,11 @@
 #ifndef __QCAMERAPERF_H__
 #define __QCAMERAPERF_H__
 
-// System dependencies
+#include <memory>
 #include <utils/Mutex.h>
 
-// Camera dependencies
+#include <aidl/google/hardware/power/extension/pixel/IPowerExt.h>
+
 #include "hardware/power.h"
 
 using namespace android;
@@ -42,9 +43,6 @@ namespace qcamera {
 
 #define DEFAULT_PERF_LOCK_TIMEOUT_MS 1000
 #define PERF_LOCK_BOKEH_SNAP_TIMEOUT_MS 5000
-
-typedef int32_t (*perfLockAcquire)(int, int, int[], int);
-typedef int32_t (*perfLockRelease)(int);
 
 typedef enum {
     PERF_LOCK_OPEN_CAMERA,
@@ -67,13 +65,6 @@ typedef enum {
     LOCK_MGR_STATE_ERROR
 } PerfLockMgrStateEnum;
 
-
-typedef struct {
-    int32_t      *perfLockParams;
-    uint32_t      perfLockParamsCount;
-} PerfLockInfo;
-
-
 class QCameraPerfLockIntf;
 
 class QCameraPerfLock {
@@ -91,14 +82,11 @@ protected:
 
 private:
     Mutex                mMutex;
-    int32_t              mHandle;
+    bool                 mAcquired;
     uint32_t             mRefCount;
-    bool                 mEnable;
     nsecs_t              mTimeOut;
     PerfLockEnum         mPerfLockType;
     QCameraPerfLockIntf *mPerfLockIntf;
-
-    static PerfLockInfo  mPerfLockInfo[PERF_LOCK_COUNT];
 
     void restartTimer(uint32_t timer);
     bool isTimedOut();
@@ -110,23 +98,21 @@ private:
     static QCameraPerfLockIntf *mInstance;
     static Mutex                mMutex;
 
-    uint32_t         mRefCount;
-    perfLockAcquire  mPerfLockAcq;
-    perfLockRelease  mPerfLockRel;
-    power_module_t  *mPowerModule;
-    void            *mDlHandle;
+    uint32_t mRefCount;
+    Mutex    mIntfMutex;
+    std::shared_ptr<::aidl::google::hardware::power::extension::pixel::IPowerExt> mPowerExt;
+
+    void ensurePowerExtLocked();
 
 protected:
-    QCameraPerfLockIntf() { mRefCount = 0; mDlHandle = NULL; }
+    QCameraPerfLockIntf() : mRefCount(0) {}
     virtual ~QCameraPerfLockIntf();
 
 public:
     static QCameraPerfLockIntf* createSingleton();
     static void deleteInstance();
 
-    inline perfLockAcquire perfLockAcq() { return mPerfLockAcq; }
-    inline perfLockRelease perfLockRel() { return mPerfLockRel; }
-    inline power_module_t* powerHintIntf() { return mPowerModule; }
+    bool setBoost(const char *boost, int32_t durationMs);
 };
 
 
